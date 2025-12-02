@@ -1,0 +1,43 @@
+# What is a .toml file? Great question! Cause it stands for "Tom’s Obvious, Minimal Language", aren't programmers amazing at naming things.
+# I'd recommend reading this for a better understanding: https://doc.rust-lang.org/stable/book/ch01-03-hello-cargo.html?highlight=.toml#creating-a-project-with-cargo
+# Basically it's rust's dependencies system. Like python imports.
+[package]
+name = "auth-service"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+# Web
+axum = { version = "0.7", features = ["macros", "json", "multipart"] }
+tower = "0.5"
+tower-http = { version = "0.5", features = ["trace", "cors"] }
+reqwest = { version = "0.12", features = ["json", "multipart", "rustls-tls"] }
+
+# Async/runtime
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+
+# Logging
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+# Data & time
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+time = { version = "0.3", features = ["macros", "serde"] }
+uuid = { version = "1", features = ["serde", "v4"] }
+
+# DB
+sqlx = { version = "0.7", features = ["runtime-tokio", "postgres", "macros", "uuid", "chrono", "time"] }
+
+# Security
+argon2 = "0.5"
+rand = "0.8"
+jsonwebtoken = "9"
+rsa = "0.9"
+base64 = "0.22"
+blake3 = "1"
+
+# Utils
+dotenvy = "0.15"
+anyhow = "1"
+thiserror = "1"

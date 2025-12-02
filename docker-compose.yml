@@ -1,0 +1,149 @@
+# What is Docker? Docker is a platform that allows you to package and run applications in isolated environments called containers. 
+# It provides a consistent environment for development, testing, and deployment, 
+# making it easier to manage dependencies and ensure that applications run the same way across different environments.
+# https://www.docker.com/#containers
+
+# Now that we know what Docker is, let's look at Docker Compose! 
+# Docker Compose is a tool that allows you to define and manage multi-container Docker applications.
+# I'm using it to manage the different services in my application, such as the database, authentication service, file service, and frontend.
+# https://docs.docker.com/compose/
+
+# Docker compose uses a YAML file to define the services, networks, and volumes for your application.
+# YAML stands for "YAML Ain't Markup Language" and is a human-readable data serialization format. So think JSON but more readable.
+
+# The services tag is the umbrella that tells Docker Compose what services we want to run.
+# Each service is defined with a name (like database-service, auth-service, etc.) and contains configuration for that service.
+services:
+  # Database Service: Services are defined with a name (like database-service, auth-service, etc.) and contains configuration for that service.
+  database-service:
+    # Image: This specifies the Docker image to use for this service. In this case, I'm using the official PostgreSQL image version 16. 
+    # You can make your own image by writing a Dockerfile and building it, but for the database, the official image works well.
+    image: postgres:16
+    container_name: app-postgres
+    # Restart: This tells Docker to automatically restart the container if it stops. "unless-stopped" means it will restart unless you explicitly stop it.
+    restart: unless-stopped
+    # Environment: This section defines environment variables that are passed to the container.
+    environment:
+      # These variables are used by the PostgreSQL image to set up the database.
+      # I'm using default values with the ${VAR:-default} syntax, which allows you to override them with environment variables when you run docker-compose.
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-appdb}  
+    # Ports: This maps port 5432 on the host to port 5432 in the container, allowing you to connect to the database from your local machine.
+    # Its im"port"ant to note that docker containers have their own internal network. So this is how we expose the database to the outside world.
+    # In production, you might not want to expose the database directly, but for development, this is fine.
+    # Networks and service links can be complicated so I'd recommend reading the docs for more info: https://docs.docker.com/compose/networking/
+    ports: ["5432:5432"]
+    # Healthcheck: This defines a command that Docker will run to check if the service is healthy. 
+    # In this case, it uses the pg_isready command to check if the PostgreSQL server is ready
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-appdb}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    # Volumes: This mounts a volume for persistent data storage. The db_data volume is used to store the database data, and the init directory is used to initialize the database with SQL scripts.
+    volumes:
+      - db_data:/var/lib/postgresql/data
+      - ./Database/init:/docker-entrypoint-initdb.d:ro
+
+  # Optional DB UI
+  pgadmin:
+    image: dpage/pgadmin4:8
+    restart: unless-stopped
+    environment:
+      PGADMIN_DEFAULT_EMAIL: ${POSTGRES_SUPERUSER_EMAIL:-admin@example.com}
+      PGADMIN_DEFAULT_PASSWORD: ${POSTGRES_SUPERPASS:-adminadmin}
+    depends_on:
+      - database-service
+    ports: ["5050:80"]
+    
+  # Authentication Service
+  auth-service:
+    # Build: This specifies the build context for the auth-service. It tells Docker to look in the ./auth-service directory for a Dockerfile to build the image.
+    build: ./auth-service
+    # This image is a specific one that we build locally. The "local/auth-service:dev" tag is just a convention to indicate that this is a local development image.
+    # To see the Dockerfile for this service, check out the auth-service directory.
+    image: local/auth-service:dev
+    container_name: auth-service
+    restart: unless-stopped
+    environment:
+      PORT: 8080
+      DATABASE_URL: postgres://${POSTGRES_USER}:${POSTGRES_PASSWORD}@database-service:5432/${POSTGRES_DB}?sslmode=disable
+      JWT_ISSUER: "auth-service"
+      JWT_AUDIENCE: "file-service"
+      JWT_PRIVATE_KEY_FILE: "/run/secrets/JWT_PRIVATE_KEY"
+      CORS_ORIGIN: "http://localhost:5173"
+      FILE_SERVICE_BASE_URL: "http://file-service:8080/api"
+    # Secrets: This section defines secrets that are passed to the container. Secrets are a secure way to manage sensitive information like passwords and keys.
+    # In this case, we're passing the JWT private and public keys as secrets. The files for these secrets are defined in the secrets section at the bottom of this file.
+    # The auth-service will read these secrets from the /run/secrets directory inside the container
+    secrets:
+      - JWT_PRIVATE_KEY
+      - JWT_PUBLIC_KEY
+    # Depends_on: This specifies that the auth-service depends on the database-service.
+    # The condition: service_healthy means that the auth-service will only start after the database-service is healthy.
+    depends_on:
+      database-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/healthz"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    ports: ["8080:8080"]
+
+  # File Service
+  file-service:
+    build: ./file-service
+    image: local/file-service:dev
+    container_name: file-service
+    # Run as non-root user to enhance security and allow file writes to mounted volume
+    user: "0:0"  # Running as root can be a security risk. (containers use linux permissions) (UID/GID 65532 is the standard non-root user in distroless images)
+    environment:
+      PORT: "8080"
+      UPLOAD_DIR: "/uploads"
+      JWKS_URL: "http://auth-service:8080/.well-known/jwks.json" # Rust auth JWKS
+    depends_on:
+      auth-service:
+        condition: service_healthy
+    volumes:
+      - file_uploads:/uploads
+    restart: unless-stopped
+    ports: ["8081:8080"]
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/file-service", "healthcheck"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  # Frontend Service
+  frontend:
+    build: ./frontend
+    image: local/frontend:dev
+    container_name: frontend
+    restart: unless-stopped
+    depends_on:
+      auth-service:
+        condition: service_healthy
+      file-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5173/"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    ports: ["5173:80"]   # host:container (nginx listens on 80)
+
+# Volumes for persistent data
+volumes:
+  db_data:
+  file_uploads:
+
+# Secrets for JWT keys
+secrets:
+  JWT_PRIVATE_KEY:
+    file: ./keys/jwt_key_private.pem
+  JWT_PUBLIC_KEY:
+    file: ./keys/jwt_key_public.pem
+    # This should be a long, random secret in a real production:
+    # in a real production, set this to your frontend URL:
